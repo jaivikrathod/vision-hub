@@ -1,0 +1,1080 @@
+/**
+ * The annotation workspace: image list, canvas, class palette and toolbar.
+ *
+ * This is the page the whole product is built around, so the flow is kept to
+ * as few clicks as possible: pick a class, drag a box, press N for the next
+ * image. Saving happens automatically.
+ *
+ * The project's task decides the tools. Detection and segmentation projects
+ * draw boxes and outlines on the canvas; classification projects show the
+ * image and a class picker, where a digit key labels the whole image. Any
+ * project can define image fields, shown in the right sidebar.
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useParams, useSearchParams } from 'react-router-dom'
+
+import { useProjectHeader } from '../App'
+import { AnnotationCanvas, type SmartSelectLayer } from '../components/AnnotationCanvas'
+import { AddImagesMenu } from '../components/AddImagesMenu'
+import { ClassifyPanel } from '../components/ClassifyPanel'
+import { ClassSelector } from '../components/ClassSelector'
+import { ErrorBanner, Spinner } from '../components/Common'
+import { Icon } from '../components/Icon'
+import { ImageAttributesPanel } from '../components/ImageAttributesPanel'
+import { ImageSidebar } from '../components/ImageSidebar'
+import { ShortcutSheet } from '../components/ShortcutSheet'
+import {
+  SmartSelectPanel,
+  type PointPolarity,
+  type SmartTool,
+} from '../components/SmartSelectPanel'
+import { useToast } from '../components/Toast'
+import { useAnnotationEditor } from '../hooks/useAnnotationEditor'
+import { useKeyboardShortcuts, type ShortcutMap } from '../hooks/useKeyboardShortcuts'
+import { useSmartSelect } from '../hooks/useSmartSelect'
+import {
+  aiSegmentationService,
+  describeSegmentationError,
+} from '../services/aiSegmentation'
+import { api, ApiError } from '../services/api'
+import type { AttributeValues, ImageMeta, ImportResult, Project, SmartSelectStatus } from '../types'
+
+const PAGE_SIZE = 100
+/** Idle delay before an automatic save fires, in milliseconds. */
+const AUTOSAVE_DELAY = 1200
+/** Smart Select brush diameter limits, in screen pixels. */
+const MIN_BRUSH = 2
+const MAX_BRUSH = 120
+
+type SaveState = 'saved' | 'dirty' | 'saving' | 'error'
+type Filter = 'all' | 'annotated' | 'unannotated'
+
+export function AnnotationPage() {
+  const { projectId } = useParams<{ projectId: string }>()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const id = Number(projectId)
+
+  const [project, setProject] = useState<Project | null>(null)
+  const [images, setImages] = useState<ImageMeta[]>([])
+  const [total, setTotal] = useState(0)
+  const [currentImage, setCurrentImage] = useState<ImageMeta | null>(null)
+  const [filter, setFilter] = useState<Filter>('all')
+  const [search, setSearch] = useState('')
+  const [loadingList, setLoadingList] = useState(true)
+  const [loadingImage, setLoadingImage] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [saveState, setSaveState] = useState<SaveState>('saved')
+  const [autoSave, setAutoSave] = useState(true)
+  const [drawingEnabled, setDrawingEnabled] = useState(true)
+  const [activeClassId, setActiveClassId] = useState<number | null>(null)
+  const [assisting, setAssisting] = useState<string | null>(null)
+  const [hasModel, setHasModel] = useState(false)
+  const [assistNote, setAssistNote] = useState<string | null>(null)
+  const [hideBoxes, setHideBoxes] = useState(false)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  // Images saved since this page was opened, for the session counter.
+  const reviewedThisSession = useRef(new Set<number>())
+  const [sessionCount, setSessionCount] = useState(0)
+  const toast = useToast()
+  const publishProject = useProjectHeader()
+  // Classification: move on to the next image as soon as a class is chosen.
+  const [autoAdvance, setAutoAdvance] = useState(true)
+  const advancePending = useRef(false)
+
+  // Smart Select (AI-assisted segmentation)
+  const [smartActive, setSmartActive] = useState(false)
+  const [smartTool, setSmartTool] = useState<SmartTool>('point')
+  const [smartPolarity, setSmartPolarity] = useState<PointPolarity>('positive')
+  const [brushSize, setBrushSize] = useState(24)
+  const [smartStatus, setSmartStatus] = useState<SmartSelectStatus | null>(null)
+  const [accepting, setAccepting] = useState(false)
+  // Enter on a focused Accept button fires both the click and the shortcut.
+  const acceptingRef = useRef(false)
+
+  const editor = useAnnotationEditor(currentImage?.width ?? 0, currentImage?.height ?? 0)
+  const smart = useSmartSelect(
+    currentImage?.id ?? null,
+    currentImage?.width ?? 0,
+    currentImage?.height ?? 0,
+  )
+  const fitRef = useRef<(() => void) | null>(null)
+  const saveTimer = useRef<number | null>(null)
+  const task = project?.task ?? 'detect'
+
+  // Short confirmations appear as notices in the corner, not above the canvas.
+  useEffect(() => {
+    if (!assistNote) return
+    toast.show(assistNote)
+    setAssistNote(null)
+  }, [assistNote, toast])
+  const classify = task === 'classify'
+
+  // --- Loading ---------------------------------------------------------
+  const loadProject = useCallback(async () => {
+    try {
+      const loaded = await api.getProject(id)
+      setProject(loaded)
+      publishProject(loaded)
+      setActiveClassId((current) => current ?? loaded.classes[0]?.id ?? null)
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : String(cause))
+    }
+  }, [id, publishProject])
+
+  const loadImages = useCallback(
+    async (offset = 0) => {
+      setLoadingList(true)
+      try {
+        const page = await api.listImages(id, {
+          offset,
+          limit: PAGE_SIZE,
+          annotated: filter === 'all' ? undefined : filter === 'annotated',
+          search: search || undefined,
+        })
+        setImages((current) => (offset === 0 ? page.items : [...current, ...page.items]))
+        setTotal(page.total)
+      } catch (cause) {
+        setError(cause instanceof ApiError ? cause.message : String(cause))
+      } finally {
+        setLoadingList(false)
+      }
+    },
+    [id, filter, search],
+  )
+
+  useEffect(() => {
+    void loadProject()
+  }, [loadProject])
+
+  // Auto-label is only offered once a model actually exists.
+  useEffect(() => {
+    api
+      .listModels(id)
+      .then((models) => setHasModel(models.length > 0))
+      .catch(() => setHasModel(false))
+  }, [id])
+
+  useEffect(() => {
+    void loadImages(0)
+  }, [loadImages])
+
+  /** Open an image and load its existing boxes. */
+  const openImage = useCallback(
+    async (imageId: number) => {
+      setLoadingImage(true)
+      try {
+        const [meta, annotations] = await Promise.all([
+          api.getImage(imageId),
+          api.listAnnotations(imageId),
+        ])
+        // A Smart Select session belongs to one image; useSmartSelect resets
+        // itself when the image changes.
+        setCurrentImage(meta)
+        editor.reset(annotations)
+        setSaveState('saved')
+        setSearchParams((params) => {
+          const next = new URLSearchParams(params)
+          next.set('image', String(imageId))
+          return next
+        }, { replace: true })
+      } catch (cause) {
+        setError(cause instanceof ApiError ? cause.message : String(cause))
+      } finally {
+        setLoadingImage(false)
+      }
+    },
+    // `editor.reset` is stable; depending on the whole editor would re-open
+    // the image on every box edit.
+    [editor.reset, setSearchParams],
+  )
+
+  // Open the image named in the URL, or the first one in the list.
+  useEffect(() => {
+    if (currentImage || images.length === 0) return
+    const requested = Number(searchParams.get('image'))
+    void openImage(requested && !Number.isNaN(requested) ? requested : images[0].id)
+  }, [images, currentImage, searchParams, openImage])
+
+  // --- Saving ----------------------------------------------------------
+  const save = useCallback(async (): Promise<boolean> => {
+    if (!currentImage) return false
+    setSaveState('saving')
+    try {
+      await api.saveAnnotations(currentImage.id, editor.toPayload())
+      editor.markSaved()
+      setSaveState('saved')
+      reviewedThisSession.current.add(currentImage.id)
+      setSessionCount(reviewedThisSession.current.size)
+      // Refresh the row's status dot and the project counters.
+      setImages((current) =>
+        current.map((image) =>
+          image.id === currentImage.id
+            ? { ...image, is_annotated: true, annotation_count: editor.boxes.length }
+            : image,
+        ),
+      )
+      void loadProject()
+      return true
+    } catch (cause) {
+      setSaveState('error')
+      setError(cause instanceof ApiError ? cause.message : String(cause))
+      return false
+    }
+  }, [currentImage, editor, loadProject])
+
+  useEffect(() => {
+    if (editor.isDirty) setSaveState((state) => (state === 'saving' ? state : 'dirty'))
+  }, [editor.isDirty])
+
+  // Debounced auto-save: never silently lose work, never save on every pixel.
+  useEffect(() => {
+    if (!autoSave || !editor.isDirty || !currentImage) return undefined
+    if (saveTimer.current) window.clearTimeout(saveTimer.current)
+    saveTimer.current = window.setTimeout(() => void save(), AUTOSAVE_DELAY)
+    return () => {
+      if (saveTimer.current) window.clearTimeout(saveTimer.current)
+    }
+  }, [autoSave, editor.isDirty, editor.boxes, currentImage, save])
+
+  // Warn before closing the tab with unsaved work.
+  useEffect(() => {
+    const handler = (event: BeforeUnloadEvent) => {
+      if (editor.isDirty) event.preventDefault()
+    }
+    window.addEventListener('beforeunload', handler)
+    return () => window.removeEventListener('beforeunload', handler)
+  }, [editor.isDirty])
+
+  /** Save the current image's field values (separately from its boxes). */
+  const saveAttributes = useCallback(
+    async (values: AttributeValues) => {
+      if (!currentImage) return
+      try {
+        const updated = await api.updateImage(currentImage.id, { attributes: values })
+        setCurrentImage((image) =>
+          image && image.id === updated.id ? { ...image, attributes: updated.attributes } : image,
+        )
+      } catch (cause) {
+        setError(cause instanceof ApiError ? cause.message : String(cause))
+      }
+    },
+    [currentImage],
+  )
+
+  // --- Classification --------------------------------------------------
+  const currentClassId = classify ? (editor.boxes[0]?.classLabelId ?? null) : null
+
+  /** Give the whole image a class; the backend stores it as one label. */
+  const chooseImageClass = useCallback(
+    (classId: number) => {
+      if (!currentImage) return
+      const existing = editor.boxes[0]
+      if (existing) editor.setBoxClass(existing.key, classId)
+      else
+        editor.addBox({
+          classLabelId: classId,
+          x1: 0, y1: 0, x2: currentImage.width, y2: currentImage.height,
+        })
+      setActiveClassId(classId)
+      if (autoAdvance) advancePending.current = true
+    },
+    [currentImage, editor, autoAdvance],
+  )
+
+  const clearImageClass = useCallback(() => {
+    for (const box of editor.boxes) editor.deleteBox(box.key)
+  }, [editor])
+
+  // --- Assisted labelling ----------------------------------------------
+  /** Copy the previous image's boxes onto this one. Needs no model. */
+  const copyPrevious = useCallback(async () => {
+    if (!currentImage) return
+    setAssisting('copy')
+    setAssistNote(null)
+    try {
+      const copied = await api.copyAnnotations(currentImage.id)
+      editor.loadSuggestions(copied)
+      setAssistNote(
+        classify
+          ? 'Copied the previous image\'s class — change it if needed, then Save.'
+          : `Copied ${copied.length} box${copied.length === 1 ? '' : 'es'} — adjust if needed, then Save.`,
+      )
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : String(cause))
+    } finally {
+      setAssisting(null)
+    }
+  }, [currentImage, editor, classify])
+
+  /** Pre-label this image with the newest trained model. */
+  const autoLabel = useCallback(async () => {
+    if (!currentImage) return
+    setAssisting('auto')
+    setAssistNote(null)
+    try {
+      const result = await api.autoAnnotate(currentImage.id, {
+        confidence_threshold: 0.25,
+      })
+      if (result.annotations.length === 0) {
+        setAssistNote(
+          result.skipped_unmapped_classes.length > 0
+            ? `The model only found classes this project does not define: ${result.skipped_unmapped_classes.join(', ')}`
+            : classify
+              ? 'The model is less than 25% sure about this image (or it already has a class). Choose the class yourself.'
+              : 'The model found nothing above 0.25 confidence. Draw the box yourself, or train the model further.',
+        )
+      } else {
+        editor.loadSuggestions(result.annotations)
+        setAssistNote(
+          `${result.annotations.length} suggestion${result.annotations.length === 1 ? '' : 's'} ` +
+            '(dashed) — confirm or correct, then Save.',
+        )
+      }
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : String(cause))
+    } finally {
+      setAssisting(null)
+    }
+  }, [currentImage, editor, classify])
+
+  // --- Smart Select ----------------------------------------------------
+  const { reset: resetSmart } = smart
+
+  const toggleSmartSelect = useCallback(() => {
+    resetSmart()
+    setSmartActive((active) => !active)
+  }, [resetSmart])
+
+  // Diagnostics: which model and device will run. Refreshed after each result
+  // so "loaded" and the device reflect reality.
+  useEffect(() => {
+    if (!smartActive) return
+    aiSegmentationService
+      .status()
+      .then(setSmartStatus)
+      .catch(() => setSmartStatus(null))
+  }, [smartActive, smart.result])
+
+  /**
+   * Accept: trace the mask into a polygon and add it as a normal annotation.
+   * It goes through the editor, so it is saved, auto-saved and undone (Ctrl+Z)
+   * exactly like a hand-drawn box.
+   */
+  const acceptSmartSelection = useCallback(async () => {
+    if (!currentImage || acceptingRef.current) return
+    if (activeClassId === null) {
+      setError('Pick a class for the selection first.')
+      return
+    }
+    acceptingRef.current = true
+    setAccepting(true)
+    try {
+      const selection = await smart.accept()
+      const key = editor.addBox({
+        classLabelId: activeClassId,
+        ...selection.bbox,
+        polygon: selection.polygon,
+      })
+      if (key === null) {
+        setError('The selection is too small to keep as an annotation.')
+        return
+      }
+      smart.reset()
+      setAssistNote(
+        selection.parts > 1
+          ? `Annotation added. The selection had ${selection.parts} separate regions and only ` +
+              'the largest was kept — use Add area to join them if needed.'
+          : null,
+      )
+    } catch (cause) {
+      setError(describeSegmentationError(cause))
+    } finally {
+      acceptingRef.current = false
+      setAccepting(false)
+    }
+  }, [currentImage, activeClassId, smart, editor])
+
+  const activeClassColor =
+    project?.classes.find((classLabel) => classLabel.id === activeClassId)?.color ?? '#0a84ff'
+
+  const smartLayer = useMemo<SmartSelectLayer | null>(
+    () =>
+      smartActive
+        ? {
+            tool: smartTool,
+            positiveByDefault: smartPolarity === 'positive',
+            points: smart.snapshot.points,
+            box: smart.snapshot.box,
+            mask: smart.mask,
+            maskVersion: smart.maskVersion,
+            color: activeClassColor,
+            brushRadius: brushSize / 2,
+            onPoint: smart.addPoint,
+            onBox: smart.setBox,
+            onStrokeStart: smart.beginStroke,
+            onStrokeMove: smart.extendStroke,
+            onStrokeEnd: smart.endStroke,
+          }
+        : null,
+    [smartActive, smartTool, smartPolarity, smart, activeClassColor, brushSize],
+  )
+
+  const undo = useCallback(
+    () => (smartActive && smart.canUndo ? smart.undo() : editor.undo()),
+    [smartActive, smart, editor],
+  )
+  const redo = useCallback(
+    () => (smartActive && smart.canRedo ? smart.redo() : editor.redo()),
+    [smartActive, smart, editor],
+  )
+
+  // --- Navigation ------------------------------------------------------
+  const navigateTo = useCallback(
+    async (direction: 'next' | 'previous') => {
+      if (!currentImage) return
+      if (editor.isDirty) await save()
+      try {
+        const neighbours = await api.neighbours(currentImage.id)
+        const target = direction === 'next' ? neighbours.next_id : neighbours.previous_id
+        if (target) await openImage(target)
+        else toast.show(direction === 'next' ? 'This is the last image.' : 'This is the first image.')
+      } catch (cause) {
+        setError(cause instanceof ApiError ? cause.message : String(cause))
+      }
+    },
+    [currentImage, editor.isDirty, save, openImage, toast],
+  )
+
+  /** Jump to the next image nobody has reviewed yet, wrapping to the start. */
+  const goToNextUnlabelled = useCallback(async () => {
+    if (editor.isDirty) await save()
+    try {
+      const page = await api.listImages(id, { offset: 0, limit: 500, annotated: false })
+      const pending = page.items.filter((image) => image.id !== currentImage?.id)
+      if (pending.length === 0) {
+        toast.show('Every image has been reviewed.', 'success')
+        return
+      }
+      const after = currentImage
+        ? pending.find((image) => image.filename > currentImage.filename)
+        : undefined
+      await openImage((after ?? pending[0]).id)
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : String(cause))
+    }
+  }, [id, currentImage, editor.isDirty, save, openImage, toast])
+
+  /**
+   * Record that this image has nothing to label (a useful negative example)
+   * and move on. Only offered while the image has no boxes, so it can never
+   * delete work.
+   */
+  const markEmpty = useCallback(async () => {
+    if (!currentImage || editor.boxes.length > 0) return
+    try {
+      await api.saveAnnotations(currentImage.id, [])
+      editor.markSaved()
+      reviewedThisSession.current.add(currentImage.id)
+      setSessionCount(reviewedThisSession.current.size)
+      setImages((current) =>
+        current.map((image) =>
+          image.id === currentImage.id ? { ...image, is_annotated: true, annotation_count: 0 } : image,
+        ),
+      )
+      void loadProject()
+      toast.show(`${currentImage.filename} marked as having nothing to label.`, 'success')
+      await navigateTo('next')
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : String(cause))
+    }
+  }, [currentImage, editor, loadProject, navigateTo, toast])
+
+  /** Digits pick a class; with a box selected they also re-class that box. */
+  const pickClass = useCallback(
+    (classId: number) => {
+      setActiveClassId(classId)
+      if (editor.selectedKey) editor.setBoxClass(editor.selectedKey, classId)
+    },
+    [editor],
+  )
+
+  const imagesAdded = useCallback(
+    async (result: ImportResult, message: string) => {
+      toast.show(message, result.imported ? 'success' : 'warning')
+      if (result.errors.length) setError(`Some files were not added: ${result.errors.slice(0, 3).join('; ')}`)
+      await Promise.all([loadImages(0), loadProject()])
+    },
+    [loadImages, loadProject, toast],
+  )
+
+  /** Remove images; if the open one goes, move on to a neighbour that stays. */
+  const deleteImages = useCallback(
+    async (imageIds: number[]): Promise<boolean> => {
+      const many = imageIds.length > 1
+      const name = images.find((image) => image.id === imageIds[0])?.filename ?? 'this image'
+      const confirmed = window.confirm(
+        `Remove ${many ? `${imageIds.length} images` : `"${name}"`} and ${many ? 'their' : 'its'} annotations from the project?\n\n` +
+          'Uploaded copies are deleted. Images imported from a folder on this computer stay on disk.',
+      )
+      if (!confirmed) return false
+      const removed = new Set(imageIds)
+      let target: number | null = null
+      if (currentImage && removed.has(currentImage.id)) {
+        const neighbours = await api.neighbours(currentImage.id).catch(() => null)
+        target = [neighbours?.next_id, neighbours?.previous_id].find(
+          (candidate): candidate is number => typeof candidate === 'number' && !removed.has(candidate),
+        ) ?? null
+      }
+      try {
+        const response = await api.deleteImages(id, imageIds)
+        toast.show(response.message)
+      } catch (cause) {
+        setError(cause instanceof ApiError ? cause.message : String(cause))
+        return false
+      }
+      const remaining = images.filter((image) => !removed.has(image.id))
+      setImages(remaining)
+      if (currentImage && removed.has(currentImage.id)) {
+        // Open the next image directly: going through the URL would briefly
+        // re-request the image that was just removed.
+        const next = target ?? remaining[0]?.id ?? null
+        if (next !== null) {
+          await openImage(next)
+        } else {
+          editor.reset([])
+          setCurrentImage(null)
+          setSearchParams((params) => {
+            const updated = new URLSearchParams(params)
+            updated.delete('image')
+            return updated
+          }, { replace: true })
+        }
+      }
+      await Promise.all([loadImages(0), loadProject()])
+      return true
+    },
+    // `editor.reset` is stable; see openImage.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [id, images, currentImage, editor.reset, openImage, loadImages, loadProject, setSearchParams, toast],
+  )
+
+  // After a class is chosen with auto-advance on, wait for the editor to
+  // hold the new label, then save and move on (navigateTo saves first).
+  useEffect(() => {
+    if (!advancePending.current) return
+    advancePending.current = false
+    void navigateTo('next')
+  }, [editor.boxes, navigateTo])
+
+  // --- Shortcuts -------------------------------------------------------
+  const shortcuts = useMemo<ShortcutMap>(
+    () => (classify ? {
+      Delete: clearImageClass,
+      Backspace: clearImageClass,
+      'ctrl+z': undo,
+      'ctrl+y': redo,
+      'ctrl+shift+z': redo,
+      n: () => void navigateTo('next'),
+      p: () => void navigateTo('previous'),
+      'shift+n': () => void goToNextUnlabelled(),
+      s: () => void save(),
+      'ctrl+s': () => void save(),
+      c: () => void copyPrevious(),
+      l: () => hasModel && void autoLabel(),
+      'shift+?': () => setShortcutsOpen((open) => !open),
+      // Digits 1-9 label the whole image.
+      ...Object.fromEntries(
+        (project?.classes ?? []).slice(0, 9).map((classLabel, index) => [
+          String(index + 1),
+          () => chooseImageClass(classLabel.id),
+        ]),
+      ),
+    } : {
+      Delete: () => editor.selectedKey && editor.deleteBox(editor.selectedKey),
+      Backspace: () => editor.selectedKey && editor.deleteBox(editor.selectedKey),
+      'ctrl+z': undo,
+      'ctrl+y': redo,
+      'ctrl+shift+z': redo,
+      a: () => setDrawingEnabled((value) => !value),
+      n: () => void navigateTo('next'),
+      p: () => void navigateTo('previous'),
+      'shift+n': () => void goToNextUnlabelled(),
+      h: () => setHideBoxes((value) => !value),
+      '0': () => void markEmpty(),
+      'shift+?': () => setShortcutsOpen((open) => !open),
+      s: () => void save(),
+      'ctrl+s': () => void save(),
+      f: () => fitRef.current?.(),
+      c: () => void copyPrevious(),
+      x: toggleSmartSelect,
+      l: () => hasModel && void autoLabel(),
+      Escape: () => editor.select(null),
+      // Digits 1-9 pick a class directly.
+      ...Object.fromEntries(
+        (project?.classes ?? []).slice(0, 9).map((classLabel, index) => [
+          String(index + 1),
+          () => pickClass(classLabel.id),
+        ]),
+      ),
+      // While Smart Select is on, these take precedence.
+      ...(smartActive
+        ? {
+            Enter: () => void acceptSmartSelection(),
+            // First Esc rejects the selection; a second one leaves the tool.
+            Escape: () => (smart.isEmpty ? setSmartActive(false) : smart.reset()),
+            v: () => setSmartTool('point'),
+            r: () => setSmartTool('box'),
+            b: () => setSmartTool('brush'),
+            e: () => setSmartTool('eraser'),
+            '[': () => setBrushSize((size) => Math.max(MIN_BRUSH, Math.round(size / 1.25))),
+            ']': () =>
+              setBrushSize((size) => Math.min(MAX_BRUSH, Math.max(size + 1, Math.round(size * 1.25)))),
+          }
+        : {}),
+    }),
+    [editor, navigateTo, save, project, copyPrevious, autoLabel, hasModel,
+     smartActive, smart, toggleSmartSelect, acceptSmartSelection, undo, redo,
+     classify, chooseImageClass, clearImageClass, goToNextUnlabelled, markEmpty, pickClass],
+  )
+  useKeyboardShortcuts(shortcuts)
+
+  const selectedBox = editor.boxes.find((box) => box.key === editor.selectedKey) ?? null
+  const registerFit = useCallback((fit: () => void) => {
+    fitRef.current = fit
+  }, [])
+
+  if (!project) return <Spinner label="Loading project…" />
+
+  const activeClass = project.classes.find((classLabel) => classLabel.id === activeClassId) ?? null
+  const position = currentImage ? images.findIndex((image) => image.id === currentImage.id) : -1
+  const shapeNoun = task === 'segment' ? 'shape' : 'box'
+  const modeLabel = classify
+    ? 'Classify'
+    : smartActive
+      ? 'Smart Select'
+      : hideBoxes
+        ? 'Labels hidden'
+        : drawingEnabled
+          ? 'Draw'
+          : 'Pan'
+
+  return (
+    <div className="workspace">
+      <ImageSidebar
+        images={images}
+        total={total}
+        currentImageId={currentImage?.id ?? null}
+        filter={filter}
+        search={search}
+        loading={loadingList}
+        hasMore={images.length < total}
+        onSelect={(imageId) => void openImage(imageId)}
+        onFilterChange={(next) => {
+          setFilter(next)
+          setImages([])
+        }}
+        onSearchChange={setSearch}
+        onLoadMore={() => void loadImages(images.length)}
+        classify={classify}
+        projectId={id}
+        onImagesAdded={(result, message) => void imagesAdded(result, message)}
+        onDeleteImages={deleteImages}
+        onError={setError}
+      />
+
+      <main className="workspace-main">
+        <div className="toolbar" role="toolbar" aria-label="Annotation tools">
+          {!classify && (
+            <div className="toolbar-group">
+              <button
+                type="button"
+                className={`btn btn-ghost ${drawingEnabled ? 'is-on' : ''}`}
+                onClick={() => setDrawingEnabled((value) => !value)}
+                aria-pressed={drawingEnabled}
+                title="Drag to draw boxes, or switch to panning the image (A)"
+              >
+                <Icon name={drawingEnabled ? 'draw' : 'pan'} />
+                {drawingEnabled ? 'Draw mode' : 'Pan mode'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost icon-only"
+                onClick={() => fitRef.current?.()}
+                title="Fit the image to the screen (F)"
+                aria-label="Fit to screen"
+              >
+                <Icon name="fit" />
+              </button>
+              <button
+                type="button"
+                className={`btn btn-ghost ${hideBoxes ? 'is-on' : ''}`}
+                onClick={() => setHideBoxes((value) => !value)}
+                aria-pressed={hideBoxes}
+                title="Hide labels to see the bare image (H)"
+              >
+                <Icon name={hideBoxes ? 'eyeOff' : 'eye'} /> {hideBoxes ? 'Show labels' : 'Hide labels'}
+              </button>
+            </div>
+          )}
+
+          <div className="toolbar-group">
+            <button
+              type="button"
+              className="btn btn-ghost icon-only"
+              onClick={undo}
+              disabled={!(editor.canUndo || (smartActive && smart.canUndo))}
+              title="Undo (Ctrl+Z)"
+              aria-label="Undo"
+            >
+              <Icon name="undo" />
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost icon-only"
+              onClick={redo}
+              disabled={!(editor.canRedo || (smartActive && smart.canRedo))}
+              title="Redo (Ctrl+Y)"
+              aria-label="Redo"
+            >
+              <Icon name="redo" />
+            </button>
+          </div>
+
+          <div className="toolbar-group">
+            {!classify && (
+              <button
+                type="button"
+                className={`btn btn-ghost ${smartActive ? 'is-on' : ''}`}
+                onClick={toggleSmartSelect}
+                disabled={!currentImage}
+                aria-pressed={smartActive}
+                title="Click an object to select its exact shape. Runs on this computer. (X)"
+              >
+                <Icon name="smart" /> Smart Select
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => void copyPrevious()}
+              disabled={assisting !== null || !currentImage}
+              title={
+                classify
+                  ? "Give this image the previous image's class (C)"
+                  : "Copy the previous image's boxes onto this one (C)"
+              }
+            >
+              <Icon name="copy" /> {assisting === 'copy' ? 'Copying…' : 'Copy previous'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => void autoLabel()}
+              disabled={assisting !== null || !currentImage || !hasModel}
+              title={
+                hasModel
+                  ? 'Pre-label this image with your trained model (L)'
+                  : 'Train a model first; then it can pre-label images for you'
+              }
+            >
+              <Icon name="wand" /> {assisting === 'auto' ? 'Labelling…' : 'Auto-label'}
+            </button>
+            {!classify && (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => void markEmpty()}
+                disabled={!currentImage || editor.boxes.length > 0}
+                title={
+                  editor.boxes.length > 0
+                    ? 'Only available while the image has no labels'
+                    : 'Mark this image as having nothing to label, then go to the next one (0)'
+                }
+              >
+                <Icon name="empty" /> Nothing to label
+              </button>
+            )}
+          </div>
+
+          <div className="toolbar-group toolbar-right">
+            <button type="button" className="btn btn-primary" onClick={() => void save()} title="Save now (S)">
+              <Icon name="save" /> Save <kbd>S</kbd>
+            </button>
+          </div>
+        </div>
+
+        <ErrorBanner error={error} onDismiss={() => setError(null)} />
+
+        {smartActive && !classify && currentImage && (
+          <SmartSelectPanel
+            tool={smartTool}
+            onToolChange={setSmartTool}
+            polarity={smartPolarity}
+            onPolarityChange={setSmartPolarity}
+            brushSize={brushSize}
+            onBrushSizeChange={setBrushSize}
+            classes={project.classes}
+            activeClassId={activeClassId}
+            onClassChange={setActiveClassId}
+            candidates={smart.candidates}
+            candidateIndex={smart.candidateIndex}
+            onSelectCandidate={smart.selectCandidate}
+            loading={smart.loading}
+            accepting={accepting}
+            error={smart.error}
+            onDismissError={smart.dismissError}
+            canUndo={smart.canUndo}
+            canRedo={smart.canRedo}
+            onUndo={smart.undo}
+            onRedo={smart.redo}
+            canClear={!smart.isEmpty}
+            onClear={smart.clear}
+            canAccept={smart.hasSelection && !smart.loading && activeClassId !== null}
+            onAccept={() => void acceptSmartSelection()}
+            onReject={smart.reset}
+            status={smartStatus}
+            timing={
+              smart.result
+                ? {
+                    elapsedSeconds: smart.result.elapsedSeconds,
+                    embeddingCached: smart.result.embeddingCached,
+                  }
+                : null
+            }
+          />
+        )}
+
+        {currentImage ? (
+          <>
+            <div className="canvas-caption">
+              <button
+                type="button"
+                className="stage-button"
+                onClick={() => void navigateTo('previous')}
+                title="Previous image (P)"
+              >
+                <Icon name="previous" size={16} /> Previous
+              </button>
+              <strong>{currentImage.filename}</strong>
+              <span className="muted small">
+                {currentImage.width} × {currentImage.height} px,{' '}
+                {classify
+                  ? (project.classes.find((c) => c.id === currentClassId)?.name ?? 'no class yet')
+                  : `${editor.boxes.length} ${shapeNoun}${editor.boxes.length === 1 ? '' : task === 'segment' ? 's' : 'es'}`}
+                {editor.suggestionCount > 0 &&
+                  (classify
+                    ? ', model suggestion not yet confirmed'
+                    : `, ${editor.suggestionCount} suggested (dashed) until you save`)}
+              </span>
+              <span className="caption-actions">
+                <button
+                  type="button"
+                  className="stage-button"
+                  onClick={() => void goToNextUnlabelled()}
+                  title="Jump to the next image that still needs labelling (Shift+N)"
+                >
+                  <Icon name="skip" size={16} /> Next unlabelled
+                </button>
+                <button
+                  type="button"
+                  className="stage-button stage-button-primary"
+                  onClick={() => void navigateTo('next')}
+                  title="Save and go to the next image (N)"
+                >
+                  Next <Icon name="next" size={16} />
+                </button>
+              </span>
+            </div>
+            {loadingImage ? (
+              <Spinner label="Loading image…" />
+            ) : classify ? (
+              <ClassifyStage
+                imageUrl={api.imageFileUrl(currentImage.id)}
+                filename={currentImage.filename}
+                label={project.classes.find((c) => c.id === currentClassId) ?? null}
+                suggestion={editor.suggestionCount > 0}
+              />
+            ) : (
+              <AnnotationCanvas
+                imageUrl={api.imageFileUrl(currentImage.id)}
+                imageWidth={currentImage.width}
+                imageHeight={currentImage.height}
+                boxes={editor.boxes}
+                classes={project.classes}
+                selectedKey={editor.selectedKey}
+                activeClassId={activeClassId}
+                drawingEnabled={drawingEnabled}
+                smartSelect={smartLayer}
+                hideBoxes={hideBoxes}
+                onSelect={editor.select}
+                onCreate={(box) =>
+                  editor.addBox({
+                    classLabelId: box.classLabelId,
+                    x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2,
+                  })
+                }
+                onUpdate={editor.updateBox}
+                registerFit={registerFit}
+              />
+            )}
+          </>
+        ) : !loadingList && total === 0 && filter === 'all' && !search ? (
+          <div className="workspace-empty">
+            <div className="card">
+              <h2>Add images to start labelling</h2>
+              <p className="muted">
+                Upload photos or a whole folder (the app keeps its own copy), or point to a folder on
+                this computer to label the images where they are.
+              </p>
+              <AddImagesMenu
+                inline projectId={id}
+                onAdded={(result, message) => void imagesAdded(result, message)}
+                onError={setError}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="workspace-empty">
+            {loadingList ? (
+              <Spinner label="Loading images…" />
+            ) : (
+              <p>No images match this filter. Change the filter on the left.</p>
+            )}
+          </div>
+        )}
+
+        <footer className="status-bar" aria-label="Status">
+          <span className={`save-state save-state-${saveState}`} data-testid="save-state">
+            {saveState === 'saved' && 'Saved'}
+            {saveState === 'dirty' && 'Unsaved changes'}
+            {saveState === 'saving' && 'Saving…'}
+            {saveState === 'error' && 'Save failed'}
+          </span>
+          <label className="checkbox" title="Save automatically a moment after each change">
+            <input
+              type="checkbox"
+              checked={autoSave}
+              onChange={(event) => setAutoSave(event.target.checked)}
+            />
+            Auto-save
+          </label>
+          <span className="status-item">
+            Mode <strong>{modeLabel}</strong>
+          </span>
+          {!classify && (
+            <span className="status-item">
+              {activeClass ? (
+                <>
+                  Class
+                  <span className="status-swatch" style={{ background: activeClass.color }} aria-hidden="true" />
+                  <strong>{activeClass.name}</strong>
+                </>
+              ) : (
+                <strong className="attribute-missing">Add a class on the right to start drawing</strong>
+              )}
+            </span>
+          )}
+          {selectedBox && (
+            <span className="status-item">
+              Selected <strong>{project.classes.find((c) => c.id === selectedBox.classLabelId)?.name ?? '—'}</strong>
+              (1–9 changes it)
+            </span>
+          )}
+          {currentImage && position >= 0 && (
+            <span className="status-item">
+              Image <strong>{position + 1}</strong> of {total}
+            </span>
+          )}
+          <span className="status-item status-optional">
+            This session <strong>{sessionCount}</strong> reviewed
+          </span>
+          <button type="button" className="status-help" onClick={() => setShortcutsOpen(true)}>
+            <Icon name="keyboard" size={16} /> Shortcuts <kbd>?</kbd>
+          </button>
+        </footer>
+      </main>
+
+      {classify ? (
+        <ClassifyPanel
+          classes={project.classes}
+          currentClassId={currentClassId}
+          autoAdvance={autoAdvance}
+          onAutoAdvanceChange={setAutoAdvance}
+          onChoose={chooseImageClass}
+          onClear={clearImageClass}
+          onAddClass={async (name) => {
+            await api.addClass(id, { name })
+            await loadProject()
+          }}
+        >
+          {currentImage && (
+            <ImageAttributesPanel
+              schema={project.attribute_schema ?? []}
+              values={currentImage.attributes ?? {}}
+              onSave={saveAttributes}
+            />
+          )}
+        </ClassifyPanel>
+      ) : (
+        <ClassSelector
+          classes={project.classes}
+          activeClassId={activeClassId}
+          selectedBox={selectedBox}
+          imageWidth={currentImage?.width ?? 1}
+          imageHeight={currentImage?.height ?? 1}
+          onActivate={setActiveClassId}
+          onAddClass={async (name) => {
+            const created = await api.addClass(id, { name })
+            setActiveClassId(created.id)
+            await loadProject()
+          }}
+          onChangeBoxClass={(classId) =>
+            editor.selectedKey && editor.setBoxClass(editor.selectedKey, classId)
+          }
+          onDeleteBox={() => editor.selectedKey && editor.deleteBox(editor.selectedKey)}
+        >
+          {currentImage && (
+            <ImageAttributesPanel
+              schema={project.attribute_schema ?? []}
+              values={currentImage.attributes ?? {}}
+              onSave={saveAttributes}
+            />
+          )}
+        </ClassSelector>
+      )}
+
+      <ShortcutSheet task={task} open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+    </div>
+  )
+}
+
+/** The whole image with its class shown on top, for classification projects. */
+function ClassifyStage({
+  imageUrl,
+  filename,
+  label,
+  suggestion,
+}: {
+  imageUrl: string
+  filename: string
+  label: { name: string; color: string } | null
+  suggestion: boolean
+}) {
+  return (
+    <div className="classify-stage">
+      <img src={imageUrl} alt={filename} />
+      {label ? (
+        <span
+          className="classify-label"
+          style={{ background: label.color, opacity: suggestion ? 0.7 : 1 }}
+        >
+          {label.name}
+          {suggestion && ' (suggested)'}
+        </span>
+      ) : (
+        <span className="classify-label unset">Press 1–9 or pick a class →</span>
+      )}
+    </div>
+  )
+}
