@@ -1,0 +1,45 @@
+# Start or update:  docker compose up -d --build
+# Another host port: API_PORT=8010 docker compose up -d --build
+name: vision-hub
+
+x-backend: &backend
+  image: vision-hub-backend
+  restart: unless-stopped
+  init: true
+  environment:
+    DEVICE: cpu
+    CORS_ORIGINS: '["http://visionhub.surge.sh","https://visionhub.surge.sh"]'
+  volumes:
+    - storage:/app/storage
+    - database:/app/database
+    - model_weights:/app/model_weights
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  api:
+    <<: *backend
+    build: .
+    ports:
+      - "${API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/openapi.json', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  # Runs the analyses. Waits for the API, which applies the database migrations.
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.workers.analysis_worker"]
+    stop_grace_period: 30s
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  storage:
+  database:
+  model_weights:

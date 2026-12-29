@@ -210,10 +210,8 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip
 
-# PyTorch first - CPU wheels (small). For NVIDIA GPUs see https://pytorch.org
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-
-pip install -r requirements.txt
+# Includes CPU-only PyTorch. For an NVIDIA GPU, install the CUDA build of torch first.
+pip install -r requirements-dev.txt   # or requirements.txt to skip the test tools
 cp .env.example .env            # optional: adjust settings
 ```
 
@@ -335,6 +333,27 @@ The header shows **Worker online / offline**. If the worker isn't running, jobs 
 
 ---
 
+## Deployment
+
+Backend on a server with Docker (API and worker; data is kept in Docker volumes):
+
+```bash
+cd vision-hub/backend
+docker compose up -d --build                  # API_PORT=8010 docker compose ... for another port
+docker compose logs -f
+```
+
+Frontend to surge.sh, from your own machine:
+
+```bash
+cd vision-hub
+./scripts/deploy_frontend.sh http://<server-ip>:8000
+```
+
+Allowed frontend origins are set by `CORS_ORIGINS` in `backend/docker-compose.yml`. The API has no login, so restrict who can reach its port.
+
+---
+
 ## Testing with sample videos
 
 1. **OpenCV's pedestrian clip**: many people walking, 80 s, DivX AVI, so it also tests the playback copy.
@@ -439,7 +458,7 @@ cd vision-hub/backend
 .venv/bin/python -m pytest -q
 ```
 
-What the 55 tests cover:
+What the 56 tests cover:
 - planner rules
 - posture geometry
 - activity features: walking, walking with the camera following, standing, running, sitting, lying, jumping, falling

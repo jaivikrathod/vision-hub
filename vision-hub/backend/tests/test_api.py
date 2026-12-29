@@ -169,6 +169,25 @@ def test_failed_model_is_reported(client, ready_video):
         t.join(10)
 
 
+def test_restarted_container_recovers_its_own_job(client, ready_video):
+    """A restarted Docker container has the same hostname and PID, so the same worker id."""
+    from app.core.database import session_scope, utcnow
+    from app.db import AnalysisJob
+    from app.workers.analysis_worker import AnalysisWorker
+
+    w = AnalysisWorker()
+    with session_scope() as db:
+        job = AnalysisJob(video_id=ready_video["id"], status="processing", worker_id=w.worker_id,
+                          heartbeat_at=utcnow())
+        db.add(job)
+        db.flush()
+        job_id = job.id
+    w.recover_stale_jobs()
+    assert client.get(f"/api/analysis/{job_id}").json()["status"] == "processing"
+    w.recover_stale_jobs(at_startup=True)
+    assert client.get(f"/api/analysis/{job_id}").json()["status"] == "failed"
+
+
 def test_delete_video_removes_jobs(client, sample_video):
     r = upload(client, sample_video, allow_duplicate="true")
     vid = r.json()["id"]

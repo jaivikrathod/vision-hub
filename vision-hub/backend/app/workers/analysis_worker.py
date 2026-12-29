@@ -71,9 +71,11 @@ class AnalysisWorker:
                     settings.torch_threads)
         hb = threading.Thread(target=self._heartbeat_loop, name="worker-heartbeat", daemon=True)
         hb.start()
+        at_startup = True
         while not self.stop_event.is_set():
             try:
-                self.recover_stale_jobs()
+                self.recover_stale_jobs(at_startup)
+                at_startup = False
                 job_id = self.queue.claim(self.worker_id)
             except Exception:
                 logger.exception("Queue error; retrying")
@@ -105,7 +107,7 @@ class AnalysisWorker:
             self.stop_event.wait(settings.worker_heartbeat_seconds)
 
     # -------------------------------------------------------------- recovery
-    def recover_stale_jobs(self) -> int:
+    def recover_stale_jobs(self, at_startup: bool = False) -> int:
         """Fail ``processing`` jobs whose worker is gone (dead PID on this host, or stale heartbeat)."""
         host = socket.gethostname()
         cutoff = utcnow() - timedelta(seconds=settings.worker_stale_seconds)
@@ -113,11 +115,13 @@ class AnalysisWorker:
         with session_scope() as db:
             jobs = db.scalars(select(AnalysisJob).where(AnalysisJob.status == JobStatus.PROCESSING.value)).all()
             for job in jobs:
-                if job.worker_id == self.worker_id:
+                if job.worker_id == self.worker_id and not at_startup:
                     continue
-                dead = False
+                # At startup, a job with our own id is from a previous run: a restarted
+                # Docker container keeps its hostname and PID.
+                dead = job.worker_id == self.worker_id
                 w_host, _, w_pid = (job.worker_id or "").rpartition(":")
-                if w_host == host and w_pid.isdigit():
+                if not dead and w_host == host and w_pid.isdigit():
                     dead = not _pid_alive(int(w_pid))
                 if dead or (job.heartbeat_at is not None and job.heartbeat_at < cutoff):
                     _mark_failed(db, job, INTERRUPTED)
