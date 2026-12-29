@@ -1,14 +1,18 @@
 # Start or update:  docker compose up -d --build
-# Another host port: API_PORT=8010 docker compose up -d --build
+# Another host port: set API_PORT in .env
 name: vision-hub
 
 x-backend: &backend
   image: vision-hub-backend
   restart: unless-stopped
   init: true
+  # Settings come from .env (cp .env.example .env). Those below have defaults without it.
+  env_file:
+    - path: .env
+      required: false
   environment:
-    DEVICE: cpu
-    CORS_ORIGINS: '["http://visionhub.surge.sh","https://visionhub.surge.sh"]'
+    DEVICE: ${DEVICE:-cpu}
+    CORS_ORIGINS: ${CORS_ORIGINS:-["http://visionhub.surge.sh","https://visionhub.surge.sh"]}
   volumes:
     - storage:/app/storage
     - database:/app/database

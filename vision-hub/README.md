@@ -339,7 +339,8 @@ Backend on a server with Docker (API and worker; data is kept in Docker volumes)
 
 ```bash
 cd vision-hub/backend
-docker compose up -d --build                  # API_PORT=8010 docker compose ... for another port
+cp .env.example .env                          # adjust settings: API_PORT, CORS_ORIGINS, limits
+docker compose up -d --build
 docker compose logs -f
 ```
 
@@ -350,7 +351,7 @@ cd vision-hub
 ./scripts/deploy_frontend.sh http://<server-ip>:8000
 ```
 
-Allowed frontend origins are set by `CORS_ORIGINS` in `backend/docker-compose.yml`. The API has no login, so restrict who can reach its port.
+Allowed frontend origins are set by `CORS_ORIGINS` in `backend/.env`. The API has no login, so restrict who can reach its port.
 
 ---
 
