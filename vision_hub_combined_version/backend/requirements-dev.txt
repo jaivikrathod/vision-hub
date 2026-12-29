@@ -1,3 +1,0 @@
-# Minimal set for running the non-ML test suite and linting.
--r requirements.txt
-ruff==0.9.2
