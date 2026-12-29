@@ -1,0 +1,34 @@
+# --- Private data: NEVER commit ------------------------------------------
+# Images, thumbnails, the SQLite database, datasets, models and predictions
+# all live under DATA_ROOT (default: ./data). None of it belongs in git.
+/data/*
+!/data/.gitkeep
+*.db
+*.db-shm
+*.db-wal
+*.pt
+*.onnx
+.env
+
+# --- Python ----------------------------------------------------------------
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# --- Node ------------------------------------------------------------------
+node_modules/
+dist/
+
+# --- Editors / OS ----------------------------------------------------------
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
+*.tsbuildinfo
+.claude/launch.json

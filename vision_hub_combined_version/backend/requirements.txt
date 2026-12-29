@@ -1,0 +1,42 @@
+# Versions are pinned to a tested set (Python 3.12, CPU). The extra index provides
+# the small CPU-only PyTorch wheels instead of the multi-GB CUDA build.
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+# --- Web API ---------------------------------------------------------
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pydantic==2.10.5
+pydantic-settings==2.7.1
+python-multipart==0.0.20
+
+# --- Persistence -----------------------------------------------------
+SQLAlchemy==2.0.37
+
+# --- Imaging ---------------------------------------------------------
+Pillow==11.1.0
+numpy==2.2.1
+# Ultralytics also installs the GUI build (opencv-python); docker/Dockerfile removes it.
+opencv-python-headless==4.11.0.86
+PyYAML==6.0.2
+
+# --- Machine learning ------------------------------------------------
+# For an NVIDIA GPU, install the CUDA build of these versions first (see README).
+torch==2.16.0
+torchvision==0.29.2
+# Ultralytics also provides SAM / MobileSAM / SAM 2 for Smart Select; the
+# checkpoint is fetched once by scripts/download_smart_select_model.py.
+ultralytics==8.4.265
+lap==0.5.14
+
+# --- Video analysis --------------------------------------------------
+# imageio-ffmpeg bundles an FFmpeg binary for H.264 playback copies and the
+# annotated-video export, so no system FFmpeg is needed.
+imageio-ffmpeg==0.8.2
+# X-CLIP zero-shot activity recognition (optional). Weights are loaded from
+# data/weights only; scripts/download_weights.py fetches them once at setup.
+transformers==5.27.1
+safetensors==0.8.0
+
+# --- Testing ---------------------------------------------------------
+pytest==8.3.4
+httpx==0.28.1
