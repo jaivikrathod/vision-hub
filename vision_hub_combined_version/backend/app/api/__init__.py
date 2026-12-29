@@ -4,12 +4,13 @@ Route naming follows ``/api/<resource>``; every request and response body is a
 Pydantic model defined in :mod:`app.schemas`.
 """
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from app.api import (
     ai,
     analysis,
     annotations,
+    auth,
     datasets,
     hub,
     images,
@@ -23,21 +24,29 @@ from app.api import (
 )
 
 api_router = APIRouter()
-api_router.include_router(ai.router)
-api_router.include_router(system.router)
+# Public: signing in, and the health check.
+api_router.include_router(auth.router)
+api_router.include_router(system.public_router)
+
+# Everything else needs a signed-in user when AUTH_ENABLED is on.
+_protected = APIRouter(dependencies=[Depends(auth.require_user)])
+_protected.include_router(ai.router)
+_protected.include_router(system.router)
 # Registered before projects so /api/projects/import/package is not read as
 # /api/projects/{project_id}.
-api_router.include_router(interchange.router)
-api_router.include_router(projects.router)
-api_router.include_router(images.router)
-api_router.include_router(annotations.router)
-api_router.include_router(datasets.router)
-api_router.include_router(training.router)
-api_router.include_router(inference.router)
+_protected.include_router(interchange.router)
+_protected.include_router(projects.router)
+_protected.include_router(images.router)
+_protected.include_router(annotations.router)
+_protected.include_router(datasets.router)
+_protected.include_router(training.router)
+_protected.include_router(inference.router)
 # Analysis hub: media library, model library (built-in + trained), jobs and results.
-api_router.include_router(media.router)
-api_router.include_router(vision_models.router)
-api_router.include_router(analysis.router)
-api_router.include_router(hub.router)
+_protected.include_router(media.router)
+_protected.include_router(vision_models.router)
+_protected.include_router(analysis.router)
+_protected.include_router(hub.router)
+
+api_router.include_router(_protected)
 
 __all__ = ["api_router"]

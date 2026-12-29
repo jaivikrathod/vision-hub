@@ -88,6 +88,8 @@ class Video(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     kind: Mapped[str] = mapped_column(String(10), default=MediaKind.VIDEO.value, index=True)
     filename: Mapped[str] = mapped_column(String(255))                # display name
+    #: The account it belongs to; empty when accounts are off (see ``app.ownership``).
+    owner_id: Mapped[int | None] = mapped_column(Integer, index=True)
     stored_filename: Mapped[str] = mapped_column(String(64), unique=True)
     file_path: Mapped[str] = mapped_column(String(512))
     playback_path: Mapped[str | None] = mapped_column(String(512))    # H.264 copy when needed

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models.base import utcnow_naive as utcnow
+from app.ownership import can_use_model
 from app.vision.exceptions import ConflictError, NotFoundError
 from app.vision.storage_paths import resolve_managed_path, to_relative
 from app.models.analysis import (
@@ -55,6 +56,9 @@ def _plan(db: Session, req: AnalysisRequest) -> tuple[Video, Pipeline, PlanOut]:
     if video.status != VideoStatus.READY.value:
         what = "image" if video.kind == "image" else "video"
         raise ConflictError(f"The {what} is not ready for analysis (status: {video.status}).")
+    for model_id in req.models:
+        if not can_use_model(db, model_id):
+            raise NotFoundError(f"Model '{model_id}' is not registered.")
     pipeline = plan_pipeline(req.models, req.configs, media_kind=video.kind)
 
     measured = measured_seconds_per_frame(db)

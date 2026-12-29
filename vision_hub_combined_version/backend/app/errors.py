@@ -50,6 +50,21 @@ class ConflictError(AppError):
     code = "conflict"
 
 
+class AuthError(AppError):
+    status_code = 401
+    code = "not_signed_in"
+
+
+class ForbiddenError(AppError):
+    status_code = 403
+    code = "forbidden"
+
+
+class RateLimitError(AppError):
+    status_code = 429
+    code = "too_many_attempts"
+
+
 class PathAccessError(AppError):
     """Raised when a requested filesystem path is outside the allowed roots."""
 

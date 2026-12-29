@@ -59,14 +59,13 @@ def get_job(job_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/{job_id}/progress")
-async def progress(job_id: int, request: Request):
+async def progress(job_id: int, request: Request, db: Session = Depends(get_db)):
     """Server-Sent Events: ``progress`` events until the job ends, then one ``end`` event.
 
     Each connection lives at most ~25 s (so servers can restart promptly); the
     browser's EventSource reconnects automatically.
     """
-    with get_session_factory()() as db:
-        analysis_service.get_job(db, job_id)  # 404 early
+    analysis_service.get_job(db, job_id)  # 404 early; the only check that it is the caller's own job
 
     async def events():
         last_payload = None
@@ -76,8 +75,8 @@ async def progress(job_id: int, request: Request):
         while True:
             if time.monotonic() - started > SSE_MAX_SECONDS or await request.is_disconnected():
                 return
-            with get_session_factory()() as db:
-                data = analysis_service.progress_of(db, job_id).model_dump(mode="json")
+            with get_session_factory()() as poll:
+                data = analysis_service.progress_of(poll, job_id).model_dump(mode="json")
             payload = json.dumps(data)
             if payload != last_payload:
                 last_payload, idle = payload, 0.0

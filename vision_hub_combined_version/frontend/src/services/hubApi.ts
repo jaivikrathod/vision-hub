@@ -27,6 +27,7 @@ import type {
 } from '../hub/types'
 import { request } from './api'
 import { API_BASE } from './config'
+import { fileUrl } from './session'
 
 const json = (method: string, body?: unknown): RequestInit => ({
   method,
@@ -98,10 +99,10 @@ export const hubApi = {
 
 /** URLs the browser loads directly (media elements, downloads). */
 export const hubUrls = {
-  stream: (mediaId: number) => `${API_BASE}/media/${mediaId}/stream`,
-  thumbnail: (mediaId: number) => `${API_BASE}/media/${mediaId}/thumbnail`,
-  download: (mediaId: number) => `${API_BASE}/media/${mediaId}/download`,
+  stream: (mediaId: number) => fileUrl(`${API_BASE}/media/${mediaId}/stream`),
+  thumbnail: (mediaId: number) => fileUrl(`${API_BASE}/media/${mediaId}/thumbnail`),
+  download: (mediaId: number) => fileUrl(`${API_BASE}/media/${mediaId}/download`),
   annotated: (jobId: number, download = false) =>
-    `${API_BASE}/analysis/${jobId}/annotated-video${download ? '?download=true' : ''}`,
-  resultsJson: (jobId: number) => `${API_BASE}/analysis/${jobId}/results`,
+    fileUrl(`${API_BASE}/analysis/${jobId}/annotated-video${download ? '?download=true' : ''}`),
+  resultsJson: (jobId: number) => fileUrl(`${API_BASE}/analysis/${jobId}/results`),
 }

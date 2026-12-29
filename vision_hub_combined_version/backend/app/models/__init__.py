@@ -23,8 +23,11 @@ from app.models.image import Image
 from app.models.inference import InferenceRun
 from app.models.project import ClassLabel, Project
 from app.models.training import TrainingRun, TrainingStatus
+from app.models.user import AuthSession, User
 
 __all__ = [
+    "AuthSession",
+    "User",
     "ActivitySegment",
     "AnalysisJob",
     "AnalysisJobModel",

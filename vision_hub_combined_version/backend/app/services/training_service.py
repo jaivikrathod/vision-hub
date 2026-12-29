@@ -39,6 +39,7 @@ from app.schemas.training import (
 from app.services.dataset_service import DatasetService
 from app.utils.device import resolve_device
 from app.utils.model_registry import resolve_weights
+from app.utils.paths import new_run_id
 
 logger = logging.getLogger(__name__)
 
@@ -466,4 +467,4 @@ class TrainingService:
 
     @staticmethod
     def _new_run_id() -> str:
-        return f"run_{datetime.now().strftime('%Y%m%d_%H%M%S')}"  # noqa: DTZ005 - local time is what the user sees
+        return new_run_id("run")

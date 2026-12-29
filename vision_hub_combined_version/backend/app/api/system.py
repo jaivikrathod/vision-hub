@@ -9,9 +9,11 @@ from app.services.segmentation import manager as segmentation_manager
 from app.utils.device import describe_devices
 
 router = APIRouter(prefix="/api/system", tags=["system"])
+#: Reachable without signing in.
+public_router = APIRouter(prefix="/api/system", tags=["system"])
 
 
-@router.get("/health")
+@public_router.get("/health")
 def health() -> dict[str, object]:
     """Liveness probe used by start.sh and the frontend."""
     return {"status": "ok", "offline": True}

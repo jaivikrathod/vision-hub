@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, File, Query, UploadFile
 from fastapi.responses import FileResponse
 
-from app.api.deps import InferenceServiceDep, ProjectServiceDep
+from app.api.deps import InferenceServiceDep, ProjectDep, ProjectServiceDep
 from app.config import get_settings
 from app.errors import NotFoundError, ValidationError
 from app.schemas.inference import (
@@ -98,10 +98,10 @@ def active_learning(
 
 @router.get("/api/projects/{project_id}/inference", response_model=list[InferenceRunRead])
 def list_inference_runs(
-    project_id: int, inference: InferenceServiceDep
+    project: ProjectDep, inference: InferenceServiceDep
 ) -> list[InferenceRunRead]:
     """Prediction history for the project, newest first."""
-    return [InferenceRunRead.model_validate(run) for run in inference.list_runs(project_id)]
+    return [InferenceRunRead.model_validate(run) for run in inference.list_runs(project.id)]
 
 
 @router.get("/api/inference/{run_id}", response_model=InferenceResponse)

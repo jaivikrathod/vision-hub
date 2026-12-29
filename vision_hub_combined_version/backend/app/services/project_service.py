@@ -7,11 +7,13 @@ import shutil
 from pathlib import Path
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import get_settings
 from app.errors import ConflictError, NotFoundError, ValidationError
 from app.models import Annotation, ClassLabel, Image, Project
+from app.ownership import ALL_OWNERS, owner_of
 from app.schemas.project import (
     ClassLabelCreate,
     ClassLabelUpdate,
@@ -86,7 +88,7 @@ class ProjectService:
             attribute_schema=[item.model_dump() for item in attributes],
         )
         self.session.add(project)
-        self.session.flush()
+        self._flush_name(payload.name)
 
         for name in classes:
             self.add_class(project.id, ClassLabelCreate(name=name))
@@ -119,7 +121,7 @@ class ProjectService:
             # Values stored on images for removed keys are kept (never silently
             # destroyed) but are ignored by exports and the editor.
             project.attribute_schema = [item.model_dump() for item in payload.attribute_schema]
-        self.session.flush()
+        self._flush_name(project.name)
         return project
 
     @staticmethod
@@ -256,9 +258,24 @@ class ProjectService:
         """Per-project working directory (thumbnails, exports, logs)."""
         return self.settings.projects_dir / project.slug
 
+    def _flush_name(self, name: str) -> None:
+        """Databases created before accounts existed still allow each name only once."""
+        try:
+            self.session.flush()
+        except IntegrityError:
+            self.session.rollback()
+            raise ConflictError(f"The project name {name!r} is already taken") from None
+
     def _unique_slug(self, base: str) -> str:
+        # The slug names folders on disk, so it must be unique across all accounts, and
+        # must not reuse the leftover folder of another account's deleted project.
+        owner_id = owner_of(self.session)
+        if owner_id is not None:
+            base = f"{base}-u{owner_id}"
         slug, counter = base, 2
-        while self.session.scalar(select(Project).where(Project.slug == slug)) is not None:
+        while self.session.scalar(
+            select(Project.id).where(Project.slug == slug), execution_options=ALL_OWNERS
+        ) is not None:
             slug = f"{base}-{counter}"
             counter += 1
         return slug

@@ -16,6 +16,8 @@ x-app: &app
     PORT: 8000
     DEVICE: ${DEVICE:-cpu}
     CORS_ORIGINS: ${CORS_ORIGINS:-https://visionhub.surge.sh}
+    # Every request needs an account, and each account sees only its own data.
+    AUTH_ENABLED: "true"
     # Keep this set: when empty, API callers may read images from any folder in the container.
     ALLOWED_IMPORT_ROOTS: /app/data/import
   volumes:

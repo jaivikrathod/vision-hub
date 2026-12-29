@@ -225,6 +225,9 @@ data/                    Runtime output (gitignored). Never commit its contents.
   aware UTC. Do not mix them in comparisons.
 - **Analysis file paths are stored relative to `DATA_ROOT`** and resolved via
   `app/vision/storage_paths.py`, which confines them to the hub's directories.
+- **Accounts are optional** (`AUTH_ENABLED`, off locally; see `docs/DEPLOYMENT.md`). With them on,
+  `app/ownership.py` filters every ORM query of a request to the signed-in owner. A new user-owned
+  table must be added there, and work outside the request's session must check ownership itself.
 - Keep files focused. If a module is growing past ~500 lines, split it.
 
 ---

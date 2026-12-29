@@ -23,7 +23,10 @@ class Project(Base, TimestampMixin):
     __tablename__ = "projects"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(String(200), unique=True, nullable=False)
+    #: The account it belongs to; empty when accounts are off (see ``app.ownership``).
+    owner_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    #: Unique per owner, enforced by ProjectService.
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     #: Filesystem-safe directory name under ``data/projects``.
     slug: Mapped[str] = mapped_column(String(200), unique=True, nullable=False)

@@ -44,6 +44,7 @@ import type {
   ValidationReport,
 } from '../types'
 import { API_BASE, IS_REMOTE } from './config'
+import { fileUrl, getSession, setSession } from './session'
 
 /** An error carrying the backend's readable message rather than a stack trace. */
 export class ApiError extends Error {
@@ -68,13 +69,15 @@ export class AbortedError extends Error {
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
+  const session = getSession()
   try {
     response = await fetch(`${API_BASE}${path}`, {
       ...init,
-      headers:
-        init?.body instanceof FormData
-          ? init?.headers
-          : { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+      headers: {
+        ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+        ...(session ? { Authorization: `Bearer ${session.token}` } : {}),
+        ...(init?.headers ?? {}),
+      },
     })
   } catch (cause) {
     if (cause instanceof DOMException && cause.name === 'AbortError') {
@@ -91,6 +94,8 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   if (!response.ok) {
+    // The session ended (unless a new one started meanwhile): back to the sign-in page.
+    if (response.status === 401 && session && getSession() === session) setSession(null)
     let message = `Request failed (${response.status})`
     let code = 'error'
     let detail: string | undefined
@@ -177,8 +182,8 @@ export const api = {
     return get<Page<ImageMeta>>(`/projects/${projectId}/images?${query}`)
   },
   getImage: (imageId: number) => get<ImageMeta>(`/images/${imageId}`),
-  imageFileUrl: (imageId: number) => `${API_BASE}/images/${imageId}/file`,
-  thumbnailUrl: (imageId: number) => `${API_BASE}/images/${imageId}/thumbnail`,
+  imageFileUrl: (imageId: number) => fileUrl(`${API_BASE}/images/${imageId}/file`),
+  thumbnailUrl: (imageId: number) => fileUrl(`${API_BASE}/images/${imageId}/thumbnail`),
   neighbours: (imageId: number) =>
     get<{ previous_id: number | null; next_id: number | null }>(`/images/${imageId}/neighbours`),
   updateImage: (
@@ -293,7 +298,7 @@ export const api = {
     get<PreviewSample[]>(
       `/projects/${projectId}/dataset/preview?count=${count}${seed !== undefined ? `&seed=${seed}` : ''}`,
     ),
-  exportDatasetUrl: (datasetId: number) => `${API_BASE}/datasets/${datasetId}/export`,
+  exportDatasetUrl: (datasetId: number) => fileUrl(`${API_BASE}/datasets/${datasetId}/export`),
   importYoloDataset: (projectId: number, body: { directory: string }) =>
     post<{
       imported_images: number
@@ -303,9 +308,9 @@ export const api = {
     }>(`/projects/${projectId}/dataset/import`, body),
 
   // --- COCO and project packages -----------------------------------
-  exportCocoUrl: (projectId: number) => `${API_BASE}/projects/${projectId}/export/coco`,
+  exportCocoUrl: (projectId: number) => fileUrl(`${API_BASE}/projects/${projectId}/export/coco`),
   exportPackageUrl: (projectId: number, includeImages = true) =>
-    `${API_BASE}/projects/${projectId}/export/package?include_images=${includeImages}`,
+    fileUrl(`${API_BASE}/projects/${projectId}/export/package?include_images=${includeImages}`),
   importCoco: (projectId: number, body: { json_path: string; images_dir?: string | null }) =>
     post<InterchangeResult>(`/projects/${projectId}/import/coco`, body),
   importPackage: (body: { path: string; name?: string | null; images_dir?: string | null }) =>
@@ -341,7 +346,7 @@ export const api = {
       `/training/${runId}/difficult-examples?split=${split}&limit=${limit}`,
     ),
   artifactUrl: (runId: string, name: string) =>
-    `${API_BASE}/training/${runId}/artifacts/${encodeURIComponent(name)}`,
+    fileUrl(`${API_BASE}/training/${runId}/artifacts/${encodeURIComponent(name)}`),
 
   // --- Inference -----------------------------------------------------
   predict: (body: {
@@ -365,7 +370,7 @@ export const api = {
     )
   },
   predictionImageUrl: (runId: string, name: string) =>
-    `${API_BASE}/inference/${runId}/image?name=${encodeURIComponent(name)}`,
+    fileUrl(`${API_BASE}/inference/${runId}/image?name=${encodeURIComponent(name)}`),
   activeLearning: (body: {
     project_id: number
     run_id?: string | null

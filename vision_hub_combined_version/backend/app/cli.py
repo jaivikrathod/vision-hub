@@ -15,6 +15,7 @@ exactly one implementation of each behaviour::
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import sys
 import time
@@ -31,6 +32,7 @@ from app.schemas.image import ImportRequest
 from app.schemas.inference import InferenceRequest
 from app.schemas.project import ClassLabelCreate, ProjectCreate
 from app.schemas.training import EvaluationRequest, TrainingStartRequest
+from app.services import auth_service
 from app.services.annotation_service import AnnotationService
 from app.services.dataset_service import DatasetService
 from app.services.evaluation_service import EvaluationService
@@ -368,6 +370,21 @@ def cmd_smart_select_download(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_set_password(args: argparse.Namespace) -> int:
+    password = getpass.getpass("New password: ")
+    with session_scope() as session:
+        auth_service.set_password(session, args.email, password)
+    print(f"Password changed for {args.email}. Every session was signed out.")
+    return 0
+
+
+def cmd_adopt_data(args: argparse.Namespace) -> int:
+    with session_scope() as session:
+        projects, media = auth_service.adopt_data(session, args.email)
+    print(f"{args.email} now owns {projects} more project(s) and {media} more media file(s).")
+    return 0
+
+
 def cmd_devices(_args: argparse.Namespace) -> int:
     _print("Compute devices", describe_devices())
     return 0
@@ -401,6 +418,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("info", help="Show the effective configuration").set_defaults(func=cmd_info)
     sub.add_parser("devices", help="Show detected compute devices").set_defaults(func=cmd_devices)
+    p = sub.add_parser("set-password", help="Change an account's password")
+    p.add_argument("email")
+    p.set_defaults(func=cmd_set_password)
+    p = sub.add_parser("adopt-data", help="Give an account all data that has no owner")
+    p.add_argument("email")
+    p.set_defaults(func=cmd_adopt_data)
     sub.add_parser("list-projects", help="List all projects").set_defaults(func=cmd_list_projects)
     sub.add_parser(
         "smart-select-status", help="Show the Smart Select model, device and readiness"

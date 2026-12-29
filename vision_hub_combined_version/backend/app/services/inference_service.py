@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +40,7 @@ from app.services.image_service import ImageService
 from app.services.training_service import TrainingService
 from app.utils.device import resolve_device, ultralytics_device
 from app.utils.imaging import draw_boxes, probe_image
-from app.utils.paths import iter_image_files, resolve_user_directory, resolve_user_file
+from app.utils.paths import iter_image_files, new_run_id, resolve_user_directory, resolve_user_file
 from app.utils.polygons import clip_polygon, polygon_bbox
 from app.utils.yolo import PixelBox
 
@@ -175,7 +174,7 @@ class InferenceService:
         if not sources:
             raise ValidationError("No images found for the selected source")
 
-        run_id = f"pred_{datetime.now().strftime('%Y%m%d_%H%M%S')}"  # noqa: DTZ005 - local time is what the user sees
+        run_id = new_run_id("pred")
         output_dir = self.settings.predictions_dir / project.slug / run_id
         output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -463,7 +462,7 @@ class InferenceService:
         model = load_model(weights)
         class_names = self._class_names(model)
         device = resolve_device(payload.device)
-        run_id = f"al_{datetime.now().strftime('%Y%m%d_%H%M%S')}"  # noqa: DTZ005 - local time is what the user sees
+        run_id = new_run_id("al")
 
         candidates: list[CandidateImage] = []
         for path in sources:
@@ -572,7 +571,12 @@ class InferenceService:
             return [path], "single", str(path)
 
         if payload.image_path is not None:
-            path = resolve_user_file(payload.image_path)
+            # A browser upload was saved in the project's own folder, which
+            # ALLOWED_IMPORT_ROOTS does not list.
+            uploads = (self.settings.projects_dir / project.slug / "uploads").resolve()
+            path = Path(payload.image_path).resolve()
+            if uploads not in path.parents or not path.is_file():
+                path = resolve_user_file(payload.image_path)
             return [path], "single", str(path)
 
         directory = resolve_user_directory(payload.directory or "")

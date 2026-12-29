@@ -72,6 +72,8 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("projects", "attribute_schema", "JSON NOT NULL DEFAULT '[]'"),
     ("images", "attributes", "JSON NOT NULL DEFAULT '{}'"),
     ("training_runs", "version", "INTEGER NOT NULL DEFAULT 0"),
+    ("projects", "owner_id", "INTEGER"),
+    ("media", "owner_id", "INTEGER"),
 )
 
 

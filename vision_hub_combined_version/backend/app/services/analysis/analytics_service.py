@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.ownership import can_use_model
 from app.vision.exceptions import ConflictError
 from app.models.analysis import (
     ActivitySegment,
@@ -255,7 +256,7 @@ def dashboard(db: Session) -> DashboardOut:
     people = db.scalar(select(func.count(TrackedPerson.id))) or 0
     objects_tracked = db.scalar(select(func.count(TrackedObject.id))) or 0
     media_by_kind = dict(db.execute(select(Video.kind, func.count(Video.id)).group_by(Video.kind)).all())
-    trained = sum(1 for m in registry.ids() if registry.is_dynamic(m))
+    trained = sum(1 for m in registry.ids() if registry.is_dynamic(m) and can_use_model(db, m))
     seconds = 0.0
     for (summary,) in db.execute(select(J.summary).where(J.status == JobStatus.COMPLETED.value)).all():
         seconds += (summary or {}).get("processing_seconds") or 0.0

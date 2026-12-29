@@ -24,5 +24,5 @@ def get_model(model_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/{model_id}/configuration", response_model=ModelConfigOut)
-def get_configuration(model_id: str):
-    return model_service.get_configuration(model_id)
+def get_configuration(model_id: str, db: Session = Depends(get_db)):
+    return model_service.get_configuration(db, model_id)

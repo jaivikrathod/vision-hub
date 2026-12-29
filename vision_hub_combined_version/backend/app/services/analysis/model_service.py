@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from sqlalchemy.orm import Session
 
+from app.ownership import can_use_model
 from app.vision.exceptions import NotFoundError
 from app.schemas.analysis import ModelConfigOut, ModelDetailOut, ModelOut, WeightOut
 from app.services.analysis.analysis_service import measured_seconds_per_frame
@@ -13,8 +14,10 @@ from app.vision.base_model import ModelSpec
 from app.vision.model_registry import registry
 
 
-def _spec(model_id: str) -> ModelSpec:
+def _spec(db: Session, model_id: str) -> ModelSpec:
     try:
+        if not can_use_model(db, model_id):
+            raise KeyError(model_id)
         return registry.get_spec(model_id)
     except KeyError:
         raise NotFoundError(f"Model '{model_id}' is not registered.") from None
@@ -51,7 +54,8 @@ def _to_out(spec: ModelSpec, measured: dict[str, float], cls=ModelOut):
 
 def list_models(db: Session, category: str | None = None, project_id: int | None = None) -> list[ModelOut]:
     measured = measured_seconds_per_frame(db)
-    out = [_to_out(s, measured) for s in registry.specs() if not category or s.category == category]
+    out = [_to_out(s, measured) for s in registry.specs()
+           if (not category or s.category == category) and can_use_model(db, s.model_id)]
     if project_id is not None:
         out = [m for m in out if m.project_id == project_id]
     # Your trained models first, newest version first; then the built-in plugins.
@@ -60,10 +64,10 @@ def list_models(db: Session, category: str | None = None, project_id: int | None
 
 
 def get_model(db: Session, model_id: str) -> ModelDetailOut:
-    return _to_out(_spec(model_id), measured_seconds_per_frame(db), ModelDetailOut)
+    return _to_out(_spec(db, model_id), measured_seconds_per_frame(db), ModelDetailOut)
 
 
-def get_configuration(model_id: str) -> ModelConfigOut:
-    public = _spec(model_id).public_dict()
+def get_configuration(db: Session, model_id: str) -> ModelConfigOut:
+    public = _spec(db, model_id).public_dict()
     return ModelConfigOut(model_id=model_id, config_schema=public["config_schema"],
                           default_config=public["default_config"])

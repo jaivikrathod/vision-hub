@@ -10,7 +10,7 @@
  * header's progress meter updates the moment an image is saved.
  */
 
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useMatch } from 'react-router-dom'
 
 import { Icon, type IconName } from './components/Icon'
@@ -28,7 +28,9 @@ import { MediaLibraryPage } from './pages/hub/MediaLibrary'
 import { ModelLibraryPage } from './pages/hub/ModelLibrary'
 import { NewAnalysisPage } from './pages/hub/NewAnalysis'
 import { api } from './services/api'
+import { authApi } from './services/authApi'
 import { IS_REMOTE } from './services/config'
+import { getSession, subscribe } from './services/session'
 import type { Project } from './types'
 import { TASK_LABELS } from './types'
 
@@ -159,7 +161,21 @@ function Header({ project, section }: { project: Project | null; section: string
           Offline, on this computer only
         </span>
       )}
+      <Account />
     </header>
+  )
+}
+
+function Account() {
+  const session = useSyncExternalStore(subscribe, getSession)
+  if (!session) return null
+  return (
+    <span className="account">
+      <span className="account-email small muted" title={session.email}>{session.email}</span>
+      <button type="button" className="btn btn-ghost small" onClick={() => void authApi.signOut()}>
+        Sign out
+      </button>
+    </span>
   )
 }
 

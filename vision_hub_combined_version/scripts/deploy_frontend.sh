@@ -18,7 +18,7 @@ if [[ ! "$API_URL" =~ ^https://[a-z0-9.-]+(:[0-9]+)?$ ]]; then
 fi
 
 # Check the backend before publishing a site that depends on it.
-if ! headers="$(curl -fsS -m 15 -D - -o /dev/null -H "Origin: https://$DOMAIN" "$API_URL/api/system/info")"; then
+if ! headers="$(curl -fsS -m 15 -D - -o /dev/null -H "Origin: https://$DOMAIN" "$API_URL/api/system/health")"; then
   echo "The backend does not answer at $API_URL. Nothing was published." >&2
   exit 1
 fi

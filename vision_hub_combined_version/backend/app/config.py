@@ -51,6 +51,15 @@ class Settings(BaseSettings):
         alias="CORS_ORIGINS",
     )
 
+    # --- Accounts ------------------------------------------------------
+    #: Off for local use. On a server, every request needs a signed-in account,
+    #: and each account sees only its own data.
+    auth_enabled: bool = Field(default=False, alias="AUTH_ENABLED")
+    allow_signup: bool = Field(default=True, alias="ALLOW_SIGNUP")
+    #: When set, only people who know this code can create an account.
+    signup_code: str = Field(default="", alias="SIGNUP_CODE")
+    session_days: int = Field(default=30, ge=1, alias="SESSION_DAYS")
+
     # --- Machine learning ---------------------------------------------
     default_model: str = Field(default="yolo11n.pt", alias="DEFAULT_MODEL")
     device: str = Field(default="auto", alias="DEVICE")

@@ -8,6 +8,8 @@ only recognised image extensions are served.
 from __future__ import annotations
 
 import re
+import secrets
+from datetime import datetime
 from pathlib import Path
 
 from app.config import get_settings
@@ -22,6 +24,12 @@ def slugify(value: str, *, fallback: str = "project") -> str:
     """Convert an arbitrary name into a safe lowercase directory name."""
     slug = _SLUG_STRIP.sub("-", value.strip().lower()).strip("-")
     return slug or fallback
+
+
+def new_run_id(prefix: str) -> str:
+    """A sortable run name; the random part keeps runs started in the same second apart."""
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")  # noqa: DTZ005 - local time is what the user sees
+    return f"{prefix}_{stamp}_{secrets.token_hex(3)}"
 
 
 def is_image_file(path: Path) -> bool:
