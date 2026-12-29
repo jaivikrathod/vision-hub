@@ -348,8 +348,10 @@ Frontend to surge.sh, from your own machine:
 
 ```bash
 cd vision-hub
-./scripts/deploy_frontend.sh http://<server-ip>:8000
+./scripts/deploy_frontend.sh https://<backend-host>
 ```
+
+The backend needs an https address, because surge serves the site over https and browsers block http calls from it.
 
 Allowed frontend origins are set by `CORS_ORIGINS` in `backend/.env`. The API has no login, so restrict who can reach its port.
 
